@@ -1739,20 +1739,33 @@
     let n = null;
     try { n = await api('take_update_notice'); } catch (e) { return; }
     if (!n) return;
-    const notes = [];
+    // 小版本的說明會附上同一個大版本先前的內容（「## v1.3.0」這類標題分段），
+    // 依段落的版本號只顯示這次更新新增的部分，同一個版本只顯示一次
+    const byVer = new Map();
+    const wanted = (v) => !isNewer(v, n.to) && (n.from ? isNewer(v, n.from) : v === n.to);
     try {
       const repo = String((S.settings || {}).github || '').replace(/^https:\/\/github\.com\//, '');
       const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } });
       if (r.ok) {
         for (const rel of await r.json()) {
-          const v = String(rel.tag_name || '').replace(/^v/i, '');
-          if (rel.draft || rel.prerelease || isNewer(v, n.to)) continue;
-          if (n.from ? !isNewer(v, n.from) : v !== n.to) continue;
-          notes.push({ v, body: String(rel.body || '').trim() });
+          const tag = String(rel.tag_name || '').replace(/^v/i, '');
+          if (rel.draft || rel.prerelease || !wanted(tag)) continue;
+          const secs = [];
+          let cur = { v: tag, lines: [] };
+          for (const line of String(rel.body || '').split('\n')) {
+            const m = /^#{1,6}\s+v(\d+(?:\.\d+)*)\s*$/i.exec(line.trim());
+            if (m) { secs.push(cur); cur = { v: m[1], lines: [] }; } else cur.lines.push(line);
+          }
+          secs.push(cur);
+          for (const s of secs) {
+            const body = s.lines.join('\n').trim();
+            if (!body || !wanted(s.v)) continue;
+            if (!byVer.has(s.v) || s.v === tag) byVer.set(s.v, { v: s.v, body });  // 該版本自己的說明優先
+          }
         }
       }
     } catch (e) { /* 離線：只顯示已更新 */ }
-    notes.sort((a, b) => (isNewer(a.v, b.v) ? -1 : 1));
+    const notes = [...byVer.values()].sort((a, b) => (isNewer(a.v, b.v) ? -1 : 1));
     const body = notes.length
       ? notes.map((x) => (notes.length > 1 ? `<b>v${esc(x.v)}</b>\n` : '') + mdLite(x.body)).join('\n\n')
       : esc(__('更新內容可以在 GitHub 的 Releases 頁面查看。'));
