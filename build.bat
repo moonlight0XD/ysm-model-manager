@@ -15,6 +15,9 @@ rem exe 的版本資訊（右鍵內容 → 詳細資料），版本號取自 man
 if not exist "%TEMP%\ysm_manager_build" mkdir "%TEMP%\ysm_manager_build"
 %PY% "%~dp0make_version.py" "%TEMP%\ysm_manager_build\version_info.txt"
 if errorlevel 1 exit /b 1
+rem 檔案總管 .ysm 縮圖外掛：用 Windows 內建的 .NET Framework 4 編譯器編譯
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /r:System.Drawing.dll /out:"%~dp0shell\YsmThumb.dll" "%~dp0shell\YsmThumb.cs"
+if errorlevel 1 exit /b 1
 rem Windows 版只用 Edge WebView2：排除電腦上剛好裝了、但用不到的套件（PyQt 等），縮小 exe
 rem 管理器只連本機 http，也排除 OpenSSL（約 6 MB，hashlib 會改用內建的 sha1/sha256）和其他用不到的標準函式庫
 %PY% -m PyInstaller --noconfirm --onefile --windowed --name "YSM模型管理器" ^
@@ -23,7 +26,7 @@ rem 管理器只連本機 http，也排除 OpenSSL（約 6 MB，hashlib 會改�
   --icon "%~dp0assets\icon.ico" ^
   --add-data "%~dp0index.html;." --add-data "%~dp0manager.html;." ^
   --add-data "%~dp0css;css" --add-data "%~dp0js;js" --add-data "%~dp0lib;lib" ^
-  --add-data "%~dp0mods;mods" ^
+  --add-data "%~dp0mods;mods" --add-data "%~dp0shell\YsmThumb.dll;shell" ^
   --exclude-module PyQt5 --exclude-module PyQt6 --exclude-module PySide2 --exclude-module PySide6 ^
   --exclude-module qtpy --exclude-module gi --exclude-module cefpython3 --exclude-module tkinter ^
   --exclude-module setuptools --exclude-module pkg_resources --exclude-module _distutils_hack ^

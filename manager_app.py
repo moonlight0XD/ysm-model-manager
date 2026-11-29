@@ -30,7 +30,7 @@ import urllib.parse
 import zipfile
 
 APP_NAME = 'YSM 模型管理器'
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.3.0'
 GITHUB_URL = 'https://github.com/moonlight0XD/ysm-model-manager'
 VIDEO_URL = 'https://www.bilibili.com/video/BV1QU1JzgEuc'  # 介紹影片
 if getattr(sys, 'frozen', False):
@@ -47,6 +47,8 @@ DEFAULT_SETTINGS = {
     'confirm_delete_twice': True, # 刪除倉庫模型時確認兩次
     'group_versions': True,       # 同角色的不同版本合併成一張卡
     'check_update': True,         # 啟動時檢查 GitHub 上有沒有新版本
+    'explorer_thumbs': True,      # 在檔案總管顯示 .ysm 模型的縮圖（安裝縮圖外掛）
+    'last_version': '',           # 上次執行的版本（更新後第一次啟動時顯示更新公告）
     'data_dir': '',               # 空白 = BASE_DIR
 }
 
@@ -69,7 +71,28 @@ def save_settings():
     os.replace(tmp, SETTINGS_PATH)
 
 
+_SETTINGS_EXISTED = os.path.isfile(SETTINGS_PATH)
 SETTINGS = load_settings()
+
+
+def _ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r'\d+', str(v or '')))
+
+
+# ---- 更新公告：已經用過管理器（有 settings.json）而且上次執行的版本不同 → 這次是更新後第一次啟動 ----
+UPDATE_NOTICE = None
+if SETTINGS.get('last_version') != APP_VERSION:
+    prev = SETTINGS.get('last_version') or ''
+    if _SETTINGS_EXISTED:
+        UPDATE_NOTICE = {'from': prev, 'to': APP_VERSION}
+        # 1.3.0 以前沒有「檔案總管縮圖」，設定檔裡的 false 不是使用者選的：更新時改成預設的開啟
+        if not prev or _ver_tuple(prev) < (1, 3, 0):
+            SETTINGS['explorer_thumbs'] = True
+    SETTINGS['last_version'] = APP_VERSION
+    try:
+        save_settings()
+    except OSError:
+        pass
 
 # ---- 介面語言：翻譯表和前端共用 js/i18n_data.js，原文（繁體中文）就是鍵 ----
 LANGS = ('zh-Hant', 'zh-Hans', 'en')
@@ -271,6 +294,10 @@ class Library:
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=1)
             os.replace(tmp, DB_PATH)
+        try:
+            shell_index_sync()
+        except Exception:
+            pass
 
     def record(self, key):
         return self.data['models'].setdefault(key, {
@@ -279,6 +306,230 @@ class Library:
 
 
 LIB = Library()
+
+
+# ---------------------------------------------------------------- 檔案總管縮圖
+# 一個很小的 .NET Framework 縮圖外掛（shell/YsmThumb.cs）：檔案總管顯示 .ysm 時，
+# 外掛用和 content_key() 相同的方式算出特徵碼，再從 thumbs.tsv 查出管理器做好的縮圖。
+# 只註冊在目前使用者（HKCU）底下，不需要系統管理員權限；不讀取、不解密 .ysm 內容。
+SHELL_DIR = os.path.join(BASE_DIR, 'shell')
+SHELL_CLSID = '{A22102A4-A5CE-4A27-8D08-EA964B5D32A9}'
+SHELL_ASM = 'YsmThumb, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'
+SHELL_CLSID_KEY = 'Software\\Classes\\CLSID\\' + SHELL_CLSID
+SHELL_EXT_KEYS = tuple(f'Software\\Classes\\{base}.ysm\\ShellEx\\{{e357fccd-a995-4576-b01f-234630154e96}}'
+                       for base in ('', 'SystemFileAssociations\\'))
+_shell_index_last = None
+
+
+def _shell_notify(event, path=None):
+    import ctypes
+    try:
+        if path:
+            ctypes.windll.shell32.SHChangeNotify(event, 0x0005, ctypes.c_wchar_p(path), None)  # SHCNF_PATHW
+        else:
+            ctypes.windll.shell32.SHChangeNotify(event, 0, None, None)
+    except Exception:
+        pass
+
+
+def _reg_delete_tree(path):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as k:
+            subs = []
+            i = 0
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(k, i))
+                except OSError:
+                    break
+                i += 1
+        for sub in subs:
+            _reg_delete_tree(path + '\\' + sub)
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+    except OSError:
+        pass
+
+
+def _reg_delete_if_empty(path):
+    """機碼沒有任何值與子機碼時才刪除（不動其他程式的設定）"""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as k:
+            subs, vals, _ = winreg.QueryInfoKey(k)
+        if subs == 0 and vals == 0:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _reg_value(path):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+            return winreg.QueryValueEx(k, '')[0]
+    except OSError:
+        return None
+
+
+def shell_thumbs_install():
+    """安裝（或更新）縮圖外掛：DLL 複製到資料夾、寫入登錄、產生 thumbs.tsv"""
+    import winreg
+    src = os.path.join(APP_DIR, 'shell', 'YsmThumb.dll')
+    if not os.path.isfile(src):
+        raise ValueError(T('找不到縮圖外掛檔案（YsmThumb.dll）'))
+    for k in SHELL_EXT_KEYS:
+        v = _reg_value(k)
+        if v and v.upper() != SHELL_CLSID:
+            raise ValueError(T('.ysm 已經有其他程式提供的縮圖，沒有覆蓋'))
+    with open(src, 'rb') as f:
+        data = f.read()
+    os.makedirs(SHELL_DIR, exist_ok=True)
+    # 檔名帶內容雜湊：舊版 DLL 可能正被檔案總管使用（鎖住），新版用新檔名就不會衝突
+    dll = os.path.join(SHELL_DIR, f'YsmThumb-{hashlib.sha1(data).hexdigest()[:8]}.dll')
+    if not os.path.isfile(dll):
+        with open(dll + '.tmp', 'wb') as f:
+            f.write(data)
+        os.replace(dll + '.tmp', dll)
+
+    def setk(path, values):
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_WRITE) as k:
+            for n, v in values.items():
+                winreg.SetValueEx(k, n, 0, winreg.REG_SZ, v)
+    inproc = {'Class': 'YsmThumb.YsmThumbProvider', 'Assembly': SHELL_ASM, 'RuntimeVersion': 'v4.0.30319',
+              'CodeBase': 'file:///' + dll.replace('\\', '/')}
+    setk(SHELL_CLSID_KEY, {'': 'YSM Model Manager thumbnail provider'})
+    # 只註冊在 HKCU 時，Windows 的隔離縮圖行程（COM Surrogate）不會載入 .NET 外掛，
+    # 所以讓檔案總管直接載入（.NET Framework 4 起官方支援這種方式）
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, SHELL_CLSID_KEY, 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, 'DisableProcessIsolation', 0, winreg.REG_DWORD, 1)
+    setk(SHELL_CLSID_KEY + '\\InprocServer32', dict(inproc, **{'': 'mscoree.dll', 'ThreadingModel': 'Both'}))
+    setk(SHELL_CLSID_KEY + '\\InprocServer32\\1.0.0.0', inproc)
+    for k in SHELL_EXT_KEYS:
+        setk(k, {'': SHELL_CLSID})
+    shell_index_sync(force=True)
+    for name in os.listdir(SHELL_DIR):  # 清掉舊版 DLL（正在使用的會刪不掉，下次再清）
+        if name.startswith('YsmThumb-') and os.path.join(SHELL_DIR, name) != dll:
+            try:
+                os.remove(os.path.join(SHELL_DIR, name))
+            except OSError:
+                pass
+    _shell_notify(0x08000000)  # SHCNE_ASSOCCHANGED：讓檔案總管重新讀取設定
+
+
+def shell_thumbs_uninstall():
+    """移除縮圖外掛的登錄與檔案（DLL 正被檔案總管使用時會留到下次再刪）"""
+    for k in SHELL_EXT_KEYS:
+        v = _reg_value(k)
+        if v and v.upper() == SHELL_CLSID:
+            _reg_delete_tree(k)
+        # 安裝時建立的空機碼（…\.ysm\ShellEx、…\.ysm）也一併清掉
+        parent = k.rsplit('\\', 1)[0]
+        if _reg_delete_if_empty(parent):
+            _reg_delete_if_empty(parent.rsplit('\\', 1)[0])
+    _reg_delete_tree(SHELL_CLSID_KEY)
+    _shell_notify(0x08000000)
+    global _shell_index_last
+    _shell_index_last = None
+    if os.path.isdir(SHELL_DIR):
+        for name in os.listdir(SHELL_DIR):
+            try:
+                os.remove(os.path.join(SHELL_DIR, name))
+            except OSError:
+                pass
+        try:
+            os.rmdir(SHELL_DIR)
+        except OSError:
+            pass
+    if os.path.isdir(SHELL_DIR):
+        # DLL 還被檔案總管載入中（要等檔案總管重新啟動才會釋放）：下次登入時再刪除
+        import winreg
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce',
+                                    0, winreg.KEY_WRITE) as k:
+                winreg.SetValueEx(k, 'YSMModelManagerShellCleanup', 0, winreg.REG_SZ,
+                                  f'cmd.exe /c rmdir /s /q "{SHELL_DIR}"')
+        except OSError:
+            pass
+
+
+def shell_index_sync(force=False):
+    """把「特徵碼 → 縮圖路徑」寫到 thumbs.tsv；縮圖有變動的 .ysm 通知檔案總管重畫"""
+    global _shell_index_last
+    if not SETTINGS.get('explorer_thumbs') or not os.path.isdir(SHELL_DIR):
+        return
+    m = {}
+    for key, rec in list(LIB.data.get('models', {}).items()):
+        if rec.get('thumb'):
+            m[key] = os.path.join(THUMB_DIR, rec['thumb'])
+    if m == _shell_index_last and not force:
+        return
+    path = os.path.join(SHELL_DIR, 'thumbs.tsv')
+    with open(path + '.tmp', 'w', encoding='utf-8', newline='\n') as f:
+        f.write(''.join(f'{k}\t{v}\n' for k, v in m.items()))
+    os.replace(path + '.tmp', path)
+    old, _shell_index_last = _shell_index_last, m
+    if old is None:
+        return
+    changed = {k for k in set(old) | set(m) if old.get(k) != m.get(k)}
+    paths = [e['path'] for e in list(LIB.entries.values()) if e.get('kind') == 'ysm' and e.get('key') in changed]
+    if paths:
+        threading.Thread(target=_shell_refresh_thumbs, args=(paths,), daemon=True).start()
+
+
+def _shell_refresh_thumbs(paths):
+    """
+    縮圖換了：請 Windows 的縮圖快取重新擷取這些檔案（WTS_FORCEEXTRACTION），再通知檔案總管重畫。
+    模型檔案本身沒有變動，只發變更通知的話檔案總管會繼續用快取中的舊縮圖。
+    """
+    import ctypes
+    from ctypes import POINTER, byref, c_int, c_long, c_uint, c_void_p
+    ole32, shell32 = ctypes.windll.ole32, ctypes.windll.shell32
+
+    class GUID(ctypes.Structure):
+        _fields_ = [('d1', ctypes.c_ulong), ('d2', ctypes.c_ushort), ('d3', ctypes.c_ushort), ('d4', ctypes.c_ubyte * 8)]
+
+    def guid(text):
+        g = GUID()
+        ole32.CLSIDFromString(ctypes.c_wchar_p(text), byref(g))
+        return g
+
+    def method(obj, index, *argtypes):
+        fn = ctypes.cast(obj, POINTER(POINTER(c_void_p)))[0][index]
+        return ctypes.WINFUNCTYPE(c_long, c_void_p, *argtypes)(fn)
+
+    def release(obj):
+        if obj:
+            method(obj, 2)(obj)
+
+    ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+    cache = c_void_p()
+    try:
+        hr = ole32.CoCreateInstance(byref(guid('{50EF4544-AC9F-4A8E-B21B-8A26180DB13F}')), None, 1,  # LocalThumbnailCache
+                                    byref(guid('{F676C15D-596A-4ce2-8234-33996F445DB1}')), byref(cache))  # IThumbnailCache
+        if hr != 0 or not cache:
+            return
+        get_thumb = method(cache, 3, c_void_p, c_uint, c_int, POINTER(c_void_p), POINTER(c_int), c_void_p)
+        iid_item = guid('{43826d1e-e718-42ee-bc55-a1e261c37bfe}')  # IShellItem
+        for p in paths:
+            item = c_void_p()
+            if shell32.SHCreateItemFromParsingName(ctypes.c_wchar_p(p), None, byref(iid_item), byref(item)) != 0 or not item:
+                continue
+            try:
+                for size in (96, 256):  # 檔案總管「中圖示」與「大圖示／超大圖示」用的快取大小
+                    bmp, flags = c_void_p(), c_int()
+                    get_thumb(cache, item, size, 0x4, byref(bmp), byref(flags), None)  # WTS_FORCEEXTRACTION
+                    release(bmp)
+            finally:
+                release(item)
+            _shell_notify(0x00002000, p)  # SHCNE_UPDATEITEM
+    except Exception:
+        pass
+    finally:
+        release(cache)
+        ole32.CoUninitialize()
 
 
 # ---------------------------------------------------------------- 掃描
@@ -616,6 +867,13 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(1024 * 1024), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def fmt_size(n):
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if n < 1024 or unit == 'GB':
+            return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'
+        n /= 1024
 
 
 def tree_files(path):
@@ -1142,23 +1400,138 @@ class Api:
         return {'png': base64.b64encode(raw).decode('ascii'), 'messages': messages}
 
     # ---------- 倉庫 ----------
-    def set_repo(self, path):
-        if not path:
-            with LIB.lock:
-                LIB.data['repo'] = ''
-                LIB.save()
-            return self.get_state()
+    @staticmethod
+    def _check_repo_path(path):
         path = os.path.abspath(os.path.expandvars(path.strip().strip('"')))
         for r in LIB.data['roots']:
             rn = os.path.normcase(os.path.abspath(r))
             pn = os.path.normcase(path)
             if pn == rn or pn.startswith(rn + os.sep) or rn.startswith(pn + os.sep):
                 raise ValueError(T('倉庫不能放在遊戲實例資料夾裡（也不能包含遊戲實例），請選另一個資料夾，例如 D:\\YSM倉庫'))
+        return path
+
+    def set_repo(self, path):
+        if not path:
+            with LIB.lock:
+                LIB.data['repo'] = ''
+                LIB.save()
+            return self.get_state()
+        path = self._check_repo_path(path)
         os.makedirs(path, exist_ok=True)
         with LIB.lock:
             LIB.data['repo'] = path
             LIB.save()
         return self.get_state()
+
+    def move_repo(self, new_path):
+        """
+        把整個模型倉庫搬到新的資料夾（設定也一起改）。
+        同一個磁碟：直接搬移，遊戲實例中的硬連結維持不變。
+        不同磁碟：先檢查空間、完整複製並核對大小，成功後才刪除舊倉庫；失敗就清掉複製到一半的檔案，倉庫留在原處。
+        搬完後若安裝方式是硬連結，把同一個磁碟上、內容完全相同的已安裝模型重新連結到新倉庫。
+        """
+        old = LIB.data.get('repo') or ''
+        if not old or not os.path.isdir(old):
+            raise ValueError(T('還沒有設定模型倉庫'))
+        new = self._check_repo_path(new_path or '')
+        on, nn = os.path.normcase(os.path.abspath(old)), os.path.normcase(new)
+        if nn == on:
+            return {'state': self.get_state(), 'mode': 'same', 'moved': 0, 'relinked': 0, 'unlinked': 0}
+        if nn.startswith(on + os.sep):
+            raise ValueError(T('不能搬到目前倉庫裡面的資料夾'))
+        if os.path.exists(new) and (not os.path.isdir(new) or os.listdir(new)):
+            raise ValueError(T('請選一個空的資料夾（或還不存在的資料夾），避免和其他檔案混在一起'))
+        items = os.listdir(old)
+        created = not os.path.exists(new)
+        os.makedirs(new, exist_ok=True)
+        same_volume = os.stat(old).st_dev == os.stat(new).st_dev
+        moved = []
+        with LIB.lock:
+            if same_volume:
+                try:
+                    for name in items:
+                        os.rename(os.path.join(old, name), os.path.join(new, name))
+                        moved.append(name)
+                except OSError as ex:
+                    for name in reversed(moved):  # 還原已經搬過去的
+                        try:
+                            os.rename(os.path.join(new, name), os.path.join(old, name))
+                        except OSError:
+                            pass
+                    if created:
+                        try:
+                            os.rmdir(new)
+                        except OSError:
+                            pass
+                    raise ValueError(T('搬移失敗，倉庫維持在原位置：{0}', ex))
+            else:
+                total = sum(os.path.getsize(os.path.join(old, r) if r else old) for r in tree_files(old))
+                free = shutil.disk_usage(new).free
+                if total > free:
+                    if created:
+                        try:
+                            os.rmdir(new)
+                        except OSError:
+                            pass
+                    raise ValueError(T('目標磁碟空間不足（需要 {0}，剩下 {1}）', fmt_size(total), fmt_size(free)))
+                try:
+                    for name in items:
+                        src, dst = os.path.join(old, name), os.path.join(new, name)
+                        if os.path.isdir(src):
+                            shutil.copytree(src, dst)
+                        else:
+                            shutil.copy2(src, dst)
+                        moved.append(name)
+                    for rel in tree_files(old):  # 核對每個檔案都完整複製
+                        if os.path.getsize(os.path.join(old, rel)) != os.path.getsize(os.path.join(new, rel)):
+                            raise OSError(T('{0} 複製不完整', rel))
+                except Exception as ex:
+                    for name in moved:
+                        try:
+                            remove_model(os.path.join(new, name))
+                        except OSError:
+                            pass
+                    if created:
+                        try:
+                            os.rmdir(new)
+                        except OSError:
+                            pass
+                    raise ValueError(T('搬移失敗，倉庫維持在原位置：{0}', ex))
+            LIB.data['repo'] = new
+            LIB.save()
+            if not same_volume:  # 新倉庫都寫好、設定也改好了，才刪除舊倉庫的檔案
+                for name in items:
+                    try:
+                        remove_model(os.path.join(old, name))
+                    except OSError:
+                        pass
+            try:
+                os.rmdir(old)  # 只在清空後移除
+            except OSError:
+                pass
+        # 重新掃描，並把可以連結的已安裝模型連到新倉庫
+        self.scan()
+        relinked = unlinked = 0
+        if not same_volume:
+            new_dev = os.stat(new).st_dev
+            for e in list(LIB.entries.values()):
+                if e.get('location') == 'repo' or not e.get('repo_id'):
+                    continue
+                r = LIB.entries.get(e['repo_id'])
+                if not r:
+                    continue
+                try:
+                    if (LIB.data.get('link_mode', 'hardlink') == 'hardlink' and os.stat(e['path']).st_dev == new_dev
+                            and contents_equal(r['path'], e['path']) and relink(r['path'], e['path'])):
+                        relinked += 1
+                    else:
+                        unlinked += 1
+                except OSError:
+                    unlinked += 1
+            if relinked:
+                self.scan()
+        return {'state': self.get_state(), 'mode': 'rename' if same_volume else 'copy', 'moved': len(items),
+                'relinked': relinked, 'unlinked': unlinked}
 
     def set_link_mode(self, mode):
         if mode not in ('hardlink', 'copy'):
@@ -1482,6 +1855,10 @@ class Api:
             # 有東西沒處理好就不要繼續，讓使用者先處理
             raise ValueError(T('解除安裝已中止：{0}', '；'.join(problems[:3]) + ('…' if len(problems) > 3 else '')))
 
+        try:
+            shell_thumbs_uninstall()
+        except Exception:
+            pass
         q = _ps_quote
         frozen = getattr(sys, 'frozen', False)
         lines = ["$ErrorActionPreference = 'SilentlyContinue'"]
@@ -1489,7 +1866,7 @@ class Api:
         for d in {os.path.normcase(DATA_DIR): DATA_DIR, os.path.normcase(BASE_DIR): BASE_DIR}.values():
             for name in ('library.json', 'library.json.tmp', 'library.json.broken', 'settings.json', 'settings.json.tmp'):
                 lines.append(f"Remove-Item -LiteralPath {q(os.path.join(d, name))} -Force")
-            for name in ('thumbs', 'webview'):
+            for name in ('thumbs', 'webview', 'shell'):
                 lines.append(f"Remove-Item -LiteralPath {q(os.path.join(d, name))} -Recurse -Force")
             lines.append(f"if (-not (Get-ChildItem -LiteralPath {q(d)} -Force)) {{ Remove-Item -LiteralPath {q(d)} -Force }}")
         if frozen:
@@ -1529,6 +1906,12 @@ class Api:
         threading.Thread(target=bye, daemon=True).start()
 
     # ---------- 自動更新 ----------
+    def take_update_notice(self):
+        """更新後第一次啟動：回傳 {from, to}（只回傳一次），否則 None"""
+        global UPDATE_NOTICE
+        n, UPDATE_NOTICE = UPDATE_NOTICE, None
+        return n
+
     def update_app(self, url, digest='', version='', size=0):
         """
         一鍵更新：下載 GitHub Release 上的新版 exe，驗證後由背景腳本在管理器結束時替換並重新開啟。
@@ -1632,6 +2015,19 @@ class Api:
         return True
 
     def set_settings(self, patch):
+        if 'explorer_thumbs' in patch:
+            want = bool(patch['explorer_thumbs'])
+            SETTINGS['explorer_thumbs'] = want
+            try:
+                if want:
+                    shell_thumbs_install()
+                else:
+                    shell_thumbs_uninstall()
+            except Exception:
+                SETTINGS['explorer_thumbs'] = False
+                shell_thumbs_uninstall()
+                save_settings()
+                raise
         for k in ('lang', 'confirm_copy', 'confirm_delete_twice', 'group_versions', 'check_update'):
             if k in patch:
                 v = patch[k]
@@ -2160,6 +2556,13 @@ def main():
     if '--port' in sys.argv:
         port = int(sys.argv[sys.argv.index('--port') + 1])
     srv = start_server(port)
+    if SETTINGS.get('explorer_thumbs'):
+        def refresh_shell():
+            try:
+                shell_thumbs_install()
+            except Exception:
+                pass
+        threading.Thread(target=refresh_shell, daemon=True).start()
     url = f'http://127.0.0.1:{srv.server_address[1]}/manager.html?t={TOKEN}&lang={effective_lang()}'
     if serve_only:
         print(url, flush=True)

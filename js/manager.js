@@ -30,7 +30,7 @@
   // ---------------- 確認視窗 ----------------
   // body 是 HTML（呼叫端要自己 esc）；input 有值時顯示文字輸入框。回傳 { ok, remember, value }
   let askResolve = null;
-  function ask({ title, body, ok = __('確定'), cancel = __('取消'), danger = false, remember = '', input = null }) {
+  function ask({ title, body, ok = __('確定'), cancel = __('取消'), alt = '', danger = false, remember = '', input = null }) {
     return new Promise((resolve) => {
       if (askResolve) askResolve({ ok: false, remember: false, value: '' });
       askResolve = resolve;
@@ -40,21 +40,25 @@
       $('askInput').value = input === null ? '' : input;
       $('askYes').textContent = ok;
       $('askNo').textContent = cancel;
+      $('askNo').hidden = !cancel;
+      $('askAlt').textContent = alt;
+      $('askAlt').hidden = !alt;
       $('askYes').classList.toggle('danger', danger);
       $('askRememberRow').hidden = !remember;
       $('askRemember').checked = false;
       $('askRememberText').textContent = remember;
       $('askModal').hidden = false;
-      if (input !== null) { $('askInput').focus(); $('askInput').select(); } else $('askNo').focus();
+      if (input !== null) { $('askInput').focus(); $('askInput').select(); } else (cancel ? $('askNo') : $('askYes')).focus();
     });
   }
-  function finishAsk(ok) {
+  function finishAsk(ok, alt = false) {
     const r = askResolve;
     askResolve = null;
     $('askModal').hidden = true;
-    if (r) r({ ok, remember: ok && $('askRemember').checked, value: ok ? $('askInput').value.trim() : '' });
+    if (r) r({ ok, alt, remember: ok && $('askRemember').checked, value: ok ? $('askInput').value.trim() : '' });
   }
   $('askYes').onclick = () => finishAsk(true);
+  $('askAlt').onclick = () => finishAsk(false, true);
   $('askNo').onclick = () => finishAsk(false);
   $('askInput').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); finishAsk(true); } };
   // 取代瀏覽器內建的 confirm()／prompt()
@@ -133,11 +137,55 @@
     $('btnImportAll').disabled = !S.repo;
   }
 
-  $('btnRepo').onclick = guard(async () => {
+  async function pickRepoFolder(title) {
     const r = await api('pick_folder');
     let path = r && r.path;
-    if (r && r.unsupported) path = await promptBox(__('倉庫資料夾'), __('輸入倉庫資料夾路徑（例如 D:\\YSM倉庫）：'), S.repo);
+    if (r && r.unsupported) path = await promptBox(title, __('輸入倉庫資料夾路徑（例如 D:\\YSM倉庫）：'), S.repo);
+    return path || '';
+  }
+  // 把整個倉庫搬到新位置（同一個磁碟直接搬；不同磁碟先複製、核對後才刪除舊的）
+  async function moveRepo(path, asked) {
+    const n = S.entries.filter((e) => e.location === 'repo').length;
+    if (!asked) {
+      const r = await ask({
+        title: __('搬移模型倉庫'),
+        body: __('把倉庫中的 {0} 個模型搬到：\n<b>{1}</b>', n, esc(path)) + '\n\n' + esc(__('同一個磁碟會直接搬移；不同磁碟會先完整複製，核對無誤後才刪除舊位置的檔案。標籤、評分、備註和縮圖都不受影響。'))
+          + (S.linkMode === 'hardlink' ? '\n<span class="warn">' + esc(__('如果新位置和遊戲實例不在同一個磁碟，已安裝的模型會變成各自獨立的檔案（多佔空間），之後也無法用硬連結安裝。')) + '</span>' : ''),
+        ok: __('搬移'),
+      });
+      if (!r.ok) return false;
+    }
+    const btns = [$('btnRepo'), $('setRepoChange'), $('setRepoMove')];
+    btns.forEach((b) => { b.disabled = true; });
+    toast(__('搬移中，模型多的話需要一點時間…'));
+    try {
+      const res = await api('move_repo', path);
+      applyState(res.state);
+      let msg = __('倉庫已搬移到 {0}', S.repo);
+      if (res.relinked) msg += __('，{0} 個已安裝的模型已重新連結', res.relinked);
+      if (res.unlinked) msg += __('；{0} 個已安裝的模型和倉庫不在同一個磁碟，變成各自獨立的檔案', res.unlinked);
+      toast(msg);
+    } finally {
+      btns.forEach((b) => { b.disabled = false; });
+    }
+    await rescan();
+    return true;
+  }
+  $('btnRepo').onclick = guard(async () => {
+    const path = await pickRepoFolder(__('倉庫資料夾'));
     if (!path) return;
+    const n = S.repo ? S.entries.filter((e) => e.location === 'repo').length : 0;
+    if (n) {
+      // 已經有模型：問要把模型搬過去，還是只把倉庫改指到新資料夾
+      const r = await ask({
+        title: __('更換倉庫資料夾'),
+        body: __('目前的倉庫有 {0} 個模型。要把它們一起搬到新資料夾嗎？\n<b>{1}</b>', n, esc(path)) + '\n\n'
+          + esc(__('「搬移模型」：整個倉庫搬過去，同一個磁碟直接搬移，不同磁碟會先複製、核對後才刪除舊的。\n「只更換位置」：模型留在原處，改用新資料夾當倉庫。')),
+        ok: __('搬移模型'), alt: __('只更換位置'),
+      });
+      if (r.ok) { await moveRepo(path, true); return; }
+      if (!r.alt) return;
+    }
     applyState(await api('set_repo', path));
     toast(__('倉庫：') + S.repo);
     await rescan();
@@ -1523,9 +1571,11 @@
     $('setConfirmCopy').checked = st.confirm_copy !== false;
     $('setConfirmDel').checked = st.confirm_delete_twice !== false;
     $('setCheckUpd').checked = st.check_update !== false;
+    $('setExplorerThumbs').checked = !!st.explorer_thumbs;
     $('setRepoPath').textContent = S.repo || __('尚未設定');
     $('setRepoChange').textContent = S.repo ? __('更換…') : __('設定…');
     $('setRepoOpen').disabled = !S.repo;
+    $('setRepoMove').disabled = !S.repo;
     $('setDataPath').textContent = st.data_dir_now || '';
     $('setDataReset').disabled = !st.data_dir;
     $('aboutVer').textContent = st.version ? 'v' + st.version : '';
@@ -1547,6 +1597,20 @@
   });
   $('setConfirmCopy').onchange = saveSetting(() => ({ confirm_copy: $('setConfirmCopy').checked }));
   $('setCheckUpd').onchange = saveSetting(() => ({ check_update: $('setCheckUpd').checked }));
+  $('setExplorerThumbs').onchange = async () => {
+    const on = $('setExplorerThumbs').checked;
+    $('setExplorerThumbs').disabled = true;
+    try {
+      S.settings = await api('set_settings', { explorer_thumbs: on });
+      toast(on ? __('已開啟：檔案總管切到「中圖示」以上就能看到 .ysm 的縮圖') : __('已關閉檔案總管縮圖'));
+    } catch (e) {
+      toast(e.message, true);
+      try { S.settings = await api('get_settings'); } catch (e2) { /* 忽略 */ }
+    } finally {
+      $('setExplorerThumbs').disabled = false;
+      renderSettings();
+    }
+  };
   $('setGroupVer').onchange = guard(async () => {
     S.settings = await api('set_settings', { group_versions: $('setGroupVer').checked });
     renderSettings();
@@ -1557,6 +1621,11 @@
   $('setConfirmDel').onchange = saveSetting(() => ({ confirm_delete_twice: $('setConfirmDel').checked }));
   $('setRepoChange').onclick = async () => { await $('btnRepo').onclick(); renderSettings(); };
   $('setRepoOpen').onclick = guard(() => api('open_special_dir', 'repo'));
+  $('setRepoMove').onclick = guard(async () => {
+    if (!S.repo) return;
+    const path = await pickRepoFolder(__('搬移模型倉庫'));
+    if (path && (await moveRepo(path, false))) renderSettings();
+  });
   $('btnGithub').onclick = guard(() => api('open_project_page', 'home'));
   $('btnGithubTop').onclick = guard(() => api('open_project_page', 'home'));
   $('btnReleases').onclick = guard(() => api('open_project_page', 'releases'));
@@ -1651,6 +1720,41 @@
     $('btnUpdate').title = __('有新版本 v{0}，按這裡更新', ver);
     $('btnUpdate').hidden = false;
     if (manual) $('btnUpdate').click();
+  }
+  // 更新公告：更新後第一次啟動時，顯示從上一版到這一版之間各版本的 Release 說明
+  function mdLite(text) {
+    // 公告不顯示介紹影片連結（舊版 Release 說明裡有）
+    return String(text || '').split('\n').filter((line) => !/bilibili\.com\/video/i.test(line)).map((line) => {
+      let h = esc(line);
+      const head = /^#{1,6}\s+(.*)$/.exec(h);
+      if (head) return `<b>${head[1]}</b>`;
+      h = h.replace(/^\s*[-*]\s+/, '• ');
+      h = h.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+      return h;
+    }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  async function showUpdateNotice() {
+    let n = null;
+    try { n = await api('take_update_notice'); } catch (e) { return; }
+    if (!n) return;
+    const notes = [];
+    try {
+      const repo = String((S.settings || {}).github || '').replace(/^https:\/\/github\.com\//, '');
+      const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } });
+      if (r.ok) {
+        for (const rel of await r.json()) {
+          const v = String(rel.tag_name || '').replace(/^v/i, '');
+          if (rel.draft || rel.prerelease || isNewer(v, n.to)) continue;
+          if (n.from ? !isNewer(v, n.from) : v !== n.to) continue;
+          notes.push({ v, body: String(rel.body || '').trim() });
+        }
+      }
+    } catch (e) { /* 離線：只顯示已更新 */ }
+    notes.sort((a, b) => (isNewer(a.v, b.v) ? -1 : 1));
+    const body = notes.length
+      ? notes.map((x) => (notes.length > 1 ? `<b>v${esc(x.v)}</b>\n` : '') + mdLite(x.body)).join('\n\n')
+      : esc(__('更新內容可以在 GitHub 的 Releases 頁面查看。'));
+    await ask({ title: __('已更新到 v{0}', n.to), body: `<div class="upd-notes news">${body}</div>`, ok: __('知道了'), cancel: '' });
   }
   $('btnCheckUpd').onclick = guard(async () => {
     $('btnCheckUpd').disabled = true;
@@ -2365,6 +2469,7 @@
     try {
       applyState(await api('get_state'));
       S.settings = await api('get_settings');
+      showUpdateNotice();
       if (S.settings.check_update !== false) checkUpdate(false).catch(() => {});
       $('footInfo').textContent = '';
       if (S.roots.length) await rescan();

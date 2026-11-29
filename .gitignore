@@ -5,6 +5,7 @@ __pycache__/
 # 打包輸出（exe 放在 GitHub Release）
 dist/
 build/
+shell/*.dll
 *.spec
 
 # YSM Shot MOD 原始碼已搬到 https://github.com/moonlight0XD/ysmshot-mod（本機資料夾不再追蹤）

@@ -221,6 +221,7 @@
       <section>
         <h3>顯示</h3>
         <label class="check"><input type="checkbox" id="setGroupVer"> 合併同角色的不同版本（檔名只差版本號的顯示成一張卡）</label>
+        <label class="check" title="安裝一個縮圖外掛：檔案總管用中圖示以上的檢視時，.ysm 檔案會顯示管理器做好的縮圖（不需要系統管理員權限，關閉即移除）"><input type="checkbox" id="setExplorerThumbs"> 在檔案總管顯示 .ysm 模型的縮圖</label>
       </section>
       <section>
         <h3>確認視窗</h3>
@@ -234,6 +235,7 @@
           <div class="p" id="setRepoPath"></div>
           <div class="row">
             <button class="btn small" id="setRepoChange">更換…</button>
+            <button class="btn small ghost" id="setRepoMove" title="把整個倉庫（模型檔案）搬到另一個資料夾">搬移到…</button>
             <button class="btn small ghost" id="setRepoOpen">開啟</button>
           </div>
         </div>
@@ -277,7 +279,7 @@
     <div class="ask-body" id="askBody"></div>
     <input id="askInput" class="ask-input" type="text" spellcheck="false" hidden>
     <label class="check ask-remember" id="askRememberRow" hidden><input type="checkbox" id="askRemember"> <span id="askRememberText"></span></label>
-    <div class="modal-foot"><button class="btn ghost" id="askNo">取消</button><button class="btn" id="askYes">確定</button></div>
+    <div class="modal-foot"><button class="btn ghost" id="askNo">取消</button><button class="btn ghost" id="askAlt" hidden></button><button class="btn" id="askYes">確定</button></div>
   </div>
 </div>
 
