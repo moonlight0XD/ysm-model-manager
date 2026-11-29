@@ -1735,12 +1735,39 @@
       return h;
     }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
+  // Release 說明的格式：
+  //   小版本會附上同一個大版本先前的內容，用單獨一行的「## v1.3.0」標題分段；
+  //   每段裡再用 <!-- zh-Hant --> / <!-- zh-Hans --> / <!-- en --> 分語言（GitHub 上看不到這些標記），
+  //   只顯示目前介面語言的部分（沒有該語言就用繁中）。沒有標記的舊說明照原樣顯示。
+  function noteSections(tag, text) {
+    const secs = [];
+    let cur = null;
+    const start = (v) => { cur = { v, lang: 'all', parts: { all: [] } }; secs.push(cur); };
+    start(tag);
+    for (const line of String(text || '').split('\n')) {
+      const t = line.trim();
+      const vm = /^#{1,6}\s+v(\d+(?:\.\d+)*)$/i.exec(t);
+      if (vm) { start(vm[1]); continue; }
+      const lm = /^<!--\s*(zh-Hant|zh-Hans|en|all)\s*-->$/i.exec(t);
+      if (lm) { cur.lang = ['zh-Hant', 'zh-Hans', 'en'].find((x) => x.toLowerCase() === lm[1].toLowerCase()) || 'all'; continue; }
+      (cur.parts[cur.lang] = cur.parts[cur.lang] || []).push(line);
+    }
+    return secs.map((s) => {
+      const has = (k) => (s.parts[k] || []).some((l) => l.trim());
+      const k = [I18N.lang, 'zh-Hant', 'zh-Hans', 'en'].find(has);
+      const body = [...s.parts.all, ...(k ? s.parts[k] : [])].join('\n').trim();
+      return { v: s.v, body };
+    }).filter((s) => s.body);
+  }
+  function notesHtml(notes) {
+    notes = notes.slice().sort((a, b) => (isNewer(a.v, b.v) ? -1 : 1));
+    return notes.map((x) => (notes.length > 1 ? `<b>v${esc(x.v)}</b>\n` : '') + mdLite(x.body)).join('\n\n');
+  }
   async function showUpdateNotice() {
     let n = null;
     try { n = await api('take_update_notice'); } catch (e) { return; }
     if (!n) return;
-    // 小版本的說明會附上同一個大版本先前的內容（「## v1.3.0」這類標題分段），
-    // 依段落的版本號只顯示這次更新新增的部分，同一個版本只顯示一次
+    // 依段落的版本號只顯示這次更新新增的部分（之前的版本已經看過），同一個版本只顯示一次
     const byVer = new Map();
     const wanted = (v) => !isNewer(v, n.to) && (n.from ? isNewer(v, n.from) : v === n.to);
     try {
@@ -1750,25 +1777,15 @@
         for (const rel of await r.json()) {
           const tag = String(rel.tag_name || '').replace(/^v/i, '');
           if (rel.draft || rel.prerelease || !wanted(tag)) continue;
-          const secs = [];
-          let cur = { v: tag, lines: [] };
-          for (const line of String(rel.body || '').split('\n')) {
-            const m = /^#{1,6}\s+v(\d+(?:\.\d+)*)\s*$/i.exec(line.trim());
-            if (m) { secs.push(cur); cur = { v: m[1], lines: [] }; } else cur.lines.push(line);
-          }
-          secs.push(cur);
-          for (const s of secs) {
-            const body = s.lines.join('\n').trim();
-            if (!body || !wanted(s.v)) continue;
-            if (!byVer.has(s.v) || s.v === tag) byVer.set(s.v, { v: s.v, body });  // 該版本自己的說明優先
+          for (const s of noteSections(tag, rel.body)) {
+            if (!wanted(s.v)) continue;
+            if (!byVer.has(s.v) || s.v === tag) byVer.set(s.v, s);  // 該版本自己的說明優先
           }
         }
       }
     } catch (e) { /* 離線：只顯示已更新 */ }
-    const notes = [...byVer.values()].sort((a, b) => (isNewer(a.v, b.v) ? -1 : 1));
-    const body = notes.length
-      ? notes.map((x) => (notes.length > 1 ? `<b>v${esc(x.v)}</b>\n` : '') + mdLite(x.body)).join('\n\n')
-      : esc(__('更新內容可以在 GitHub 的 Releases 頁面查看。'));
+    const notes = [...byVer.values()];
+    const body = notes.length ? notesHtml(notes) : esc(__('更新內容可以在 GitHub 的 Releases 頁面查看。'));
     await ask({ title: __('已更新到 v{0}', n.to), body: `<div class="upd-notes news">${body}</div>`, ok: __('知道了'), cancel: '' });
   }
   $('btnCheckUpd').onclick = guard(async () => {
@@ -1782,7 +1799,10 @@
     const r = await ask({
       title: __('更新到 v{0}', UPD.version),
       body: esc(__('目前版本：v{0}\n更新會下載新版，然後自動關閉並重新開啟管理器。標籤、評分、備註和縮圖都會保留。', st.version))
-        + (UPD.notes ? `<div class="upd-notes">${esc(UPD.notes)}</div>` : ''),
+        + (() => {
+          const secs = noteSections(UPD.version, UPD.notes).filter((s) => isNewer(s.v, st.version) && !isNewer(s.v, UPD.version));
+          return secs.length ? `<div class="upd-notes news">${notesHtml(secs)}</div>` : '';
+        })(),
       ok: __('立即更新'),
     });
     if (!r.ok) return;
