@@ -30,7 +30,7 @@ import urllib.parse
 import zipfile
 
 APP_NAME = 'YSM 模型管理器'
-APP_VERSION = '1.3.0'
+APP_VERSION = '1.3.1'
 GITHUB_URL = 'https://github.com/moonlight0XD/ysm-model-manager'
 VIDEO_URL = 'https://www.bilibili.com/video/BV1QU1JzgEuc'  # 介紹影片
 if getattr(sys, 'frozen', False):
@@ -419,8 +419,23 @@ def shell_thumbs_install():
     _shell_notify(0x08000000)  # SHCNE_ASSOCCHANGED：讓檔案總管重新讀取設定
 
 
-def shell_thumbs_uninstall():
-    """移除縮圖外掛的登錄與檔案（DLL 正被檔案總管使用時會留到下次再刪）"""
+def shell_thumbs_uninstall(clear_cache=True):
+    """移除縮圖外掛的登錄與檔案（DLL 正被檔案總管使用時會留到下次再刪）。
+    clear_cache=False：保留 Windows 已快取的縮圖（看過的 .ysm 會繼續顯示，新的檔案不會再有縮圖）"""
+    # Windows 會把縮圖存在自己的快取裡，只拿掉外掛的話，看過的 .ysm 仍會顯示舊縮圖。
+    # 所以趁外掛還在：先清空索引，再對管理器知道的每個 .ysm 強制重新擷取（外掛回報沒有縮圖），快取就會清掉
+    if clear_cache and _reg_value(SHELL_CLSID_KEY) is not None and os.path.isdir(SHELL_DIR):
+        try:
+            with open(os.path.join(SHELL_DIR, 'thumbs.tsv'), 'w', encoding='utf-8') as f:
+                f.write('')
+            paths = {e['path'] for e in list(LIB.entries.values()) if e.get('kind') == 'ysm'}
+            paths |= {r.get('last_path') for r in list(LIB.data.get('models', {}).values())
+                      if str(r.get('last_path') or '').lower().endswith('.ysm')}
+            paths = sorted(p for p in paths if p and os.path.isfile(p))
+            if paths:
+                _shell_refresh_thumbs(paths)
+        except Exception:
+            pass
     for k in SHELL_EXT_KEYS:
         v = _reg_value(k)
         if v and v.upper() == SHELL_CLSID:
@@ -1827,9 +1842,10 @@ class Api:
             'exe': sys.executable if getattr(sys, 'frozen', False) else '',
             'disabled': len(disabled),
             'mod_instances': sorted({instance_name(r) for r, _ in self._bridge_mod_files()}),
+            'explorer_thumbs': _reg_value(SHELL_CLSID_KEY) is not None,
         }
 
-    def uninstall_app(self, restore_disabled=True, remove_mod=True):
+    def uninstall_app(self, restore_disabled=True, remove_mod=True, clear_thumbs=True):
         """
         解除安裝管理器本身：先（選擇性地）把停用的模型移回原位、移除各實例的 YSM Shot MOD，
         再關閉程式，由背景腳本在程式結束後刪除管理器的資料與 exe。遊戲與模型檔案不會被刪除。
@@ -1856,7 +1872,7 @@ class Api:
             raise ValueError(T('解除安裝已中止：{0}', '；'.join(problems[:3]) + ('…' if len(problems) > 3 else '')))
 
         try:
-            shell_thumbs_uninstall()
+            shell_thumbs_uninstall(clear_cache=clear_thumbs)
         except Exception:
             pass
         q = _ps_quote

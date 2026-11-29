@@ -310,6 +310,8 @@ window.I18N_DATA = {
   "同時移除各遊戲實例中的 YSM Shot MOD（目前沒有安裝）": "同时移除各游戏实例中的 YSM Shot MOD（目前没有安装）",
   "把 {0} 個停用的模型移回原位": "把 {0} 个禁用的模型移回原位",
   "從 {0} 移除 YSM Shot MOD": "从 {0} 移除 YSM Shot MOD",
+  "移除檔案總管縮圖，.ysm 恢復成原本的圖示": "移除文件资源管理器缩略图，.ysm 恢复成原本的图标",
+  "移除檔案總管縮圖（已顯示過的縮圖會保留）": "移除文件资源管理器缩略图（已显示过的缩略图会保留）",
   "關閉管理器": "关闭管理器",
   "刪除管理器的資料（設定、標籤、評分、備註、縮圖）\n　<small>{0}</small>": "删除管理器的数据（设置、标签、评分、备注、缩略图）\n　<small>{0}</small>",
   "刪除程式本身\n　<small>{0}</small>": "删除程序本身\n　<small>{0}</small>",
@@ -665,7 +667,9 @@ window.I18N_DATA = {
   "啟動時自動檢查新版本": "启动时自动检查新版本",
   "在檔案總管顯示 .ysm 模型的縮圖": "在文件资源管理器显示 .ysm 模型的缩略图",
   "安裝一個縮圖外掛：檔案總管用中圖示以上的檢視時，.ysm 檔案會顯示管理器做好的縮圖（不需要系統管理員權限，關閉即移除）": "安装一个缩略图插件：文件资源管理器用中图标以上的视图时，.ysm 文件会显示管理器做好的缩略图（不需要系统管理员权限，关闭即移除）",
-  "把整個倉庫（模型檔案）搬到另一個資料夾": "把整个仓库（模型文件）搬到另一个文件夹"
+  "把整個倉庫（模型檔案）搬到另一個資料夾": "把整个仓库（模型文件）搬到另一个文件夹",
+  "檔案總管中的 .ysm 恢復成原本的圖示（清除縮圖）": "文件资源管理器中的 .ysm 恢复成原本的图标（清除缩略图）",
+  "不勾選的話，檔案總管中已經顯示過縮圖的 .ysm 會繼續顯示（直到 Windows 清除縮圖快取），新的檔案不會再有縮圖": "不勾选的話，文件资源管理器中已经显示过缩略图的 .ysm 会继续显示（直到 Windows 清除缩略图快取），新的文件不会再有缩略图"
  },
  "en": {
   "發生錯誤": "An error occurred",
@@ -977,6 +981,8 @@ window.I18N_DATA = {
   "同時移除各遊戲實例中的 YSM Shot MOD（目前沒有安裝）": "Also remove the YSM Shot MOD from all game instances (not installed right now)",
   "把 {0} 個停用的模型移回原位": "Move {0} disabled models back to their original place",
   "從 {0} 移除 YSM Shot MOD": "Remove the YSM Shot MOD from {0}",
+  "移除檔案總管縮圖，.ysm 恢復成原本的圖示": "Remove File Explorer thumbnails and restore the original .ysm icons",
+  "移除檔案總管縮圖（已顯示過的縮圖會保留）": "Remove File Explorer thumbnails (thumbnails already shown are kept)",
   "關閉管理器": "Close the manager",
   "刪除管理器的資料（設定、標籤、評分、備註、縮圖）\n　<small>{0}</small>": "Delete the manager's data (settings, tags, ratings, notes, thumbnails)\n　<small>{0}</small>",
   "刪除程式本身\n　<small>{0}</small>": "Delete the program itself\n　<small>{0}</small>",
@@ -1332,6 +1338,8 @@ window.I18N_DATA = {
   "啟動時自動檢查新版本": "Check for new versions at startup",
   "在檔案總管顯示 .ysm 模型的縮圖": "Show .ysm model thumbnails in File Explorer",
   "安裝一個縮圖外掛：檔案總管用中圖示以上的檢視時，.ysm 檔案會顯示管理器做好的縮圖（不需要系統管理員權限，關閉即移除）": "Installs a thumbnail extension: with Medium icons or larger in File Explorer, .ysm files show the thumbnails made in the manager (no administrator rights needed; turning it off removes it)",
-  "把整個倉庫（模型檔案）搬到另一個資料夾": "Move the whole library (model files) to another folder"
+  "把整個倉庫（模型檔案）搬到另一個資料夾": "Move the whole library (model files) to another folder",
+  "檔案總管中的 .ysm 恢復成原本的圖示（清除縮圖）": "Restore the original .ysm icons in File Explorer (clear thumbnails)",
+  "不勾選的話，檔案總管中已經顯示過縮圖的 .ysm 會繼續顯示（直到 Windows 清除縮圖快取），新的檔案不會再有縮圖": "If unchecked, .ysm files that already showed a thumbnail in File Explorer keep it (until Windows clears its thumbnail cache); new files won't get thumbnails"
  }
 };

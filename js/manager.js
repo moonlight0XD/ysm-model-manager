@@ -1658,6 +1658,7 @@
       $('unRestoreText').textContent = u.disabled
         ? __('把 {0} 個停用的模型移回原位（否則遊戲不會讀取它們）', u.disabled)
         : __('把停用的模型移回原位（目前沒有停用的模型）');
+      $('unThumbs').closest('label').hidden = !u.explorer_thumbs;
       $('unModText').textContent = u.mod_instances.length
         ? __('同時移除遊戲實例中的 YSM Shot MOD（{0}）', u.mod_instances.join('、'))
         : __('同時移除各遊戲實例中的 YSM Shot MOD（目前沒有安裝）');
@@ -1666,10 +1667,11 @@
   $('btnSettings').addEventListener('click', renderUninstall);
   $('btnUninstall').onclick = guard(async () => {
     const u = await api('uninstall_info');
-    const restore = $('unRestore').checked, mod = $('unMod').checked;
+    const restore = $('unRestore').checked, mod = $('unMod').checked, clearThumbs = $('unThumbs').checked;
     const steps = [];
     if (restore && u.disabled) steps.push(__('把 {0} 個停用的模型移回原位', u.disabled));
     if (mod && u.mod_instances.length) steps.push(__('從 {0} 移除 YSM Shot MOD', u.mod_instances.map(esc).join('、')));
+    if (u.explorer_thumbs) steps.push(clearThumbs ? __('移除檔案總管縮圖，.ysm 恢復成原本的圖示') : __('移除檔案總管縮圖（已顯示過的縮圖會保留）'));
     steps.push(__('關閉管理器'));
     steps.push(`${__('刪除管理器的資料（設定、標籤、評分、備註、縮圖）\n　<small>{0}</small>', esc(u.data_dir))}`);
     if (u.exe) steps.push(`${__('刪除程式本身\n　<small>{0}</small>', esc(u.exe))}`);
@@ -1686,7 +1688,7 @@
       ok: __('確定解除安裝'), cancel: __('不要'), danger: true,
     });
     if (!r2.ok) return;
-    await api('uninstall_app', restore, mod);
+    await api('uninstall_app', restore, mod, clearThumbs);
     document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;font-size:16px;color:#aaa">${__('已解除安裝，管理器即將關閉…')}</div>`;
   });
 
